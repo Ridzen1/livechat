@@ -1,7 +1,7 @@
 {
   "name": "livechat",
   "version": "1.0.0",
-  "description": "",
+  "description": "Relais Discord pour Livechat Overlay",
   "main": "index.js",
   "scripts": {
     "start": "node index.js",
@@ -17,6 +17,6 @@
   "dependencies": {
     "discord.js": "^14.27.0",
     "dotenv": "^17.4.2",
-    "ws": "^8.21.0"
+    "ws": "^8.23.4"
   }
 }

@@ -1,19 +1,33 @@
+const { timingSafeEqual } = require('node:crypto');
 const http = require('node:http');
 const { WebSocket, WebSocketServer } = require('ws');
 
-function createRelayServer({ isReady = () => true, logger = console, heartbeatMs = 30000, maxBufferedBytes = 1024 * 1024 } = {}) {
+function createRelayServer({ token, logger = console, heartbeatMs = 30000, maxBufferedBytes = 1024 * 1024 } = {}) {
+    let online = false;
+    const status = () => ({ type: 'bot_status', online });
+    const expected = token ? Buffer.from(`Bearer ${token}`) : null;
     const server = http.createServer((req, res) => {
-        const ready = isReady();
-        res.writeHead(ready ? 200 : 503, { 'Content-Type': 'text/plain; charset=utf-8' });
-        res.end(ready ? 'Le bot Livechat est réveillé !' : 'Le bot Discord est déconnecté.');
+        res.writeHead(online ? 200 : 503, {
+            'Content-Type': 'text/plain; charset=utf-8',
+            'Cache-Control': 'no-store',
+        });
+        res.end(online ? 'Le bot Livechat est réveillé !' : 'Le bot Discord est déconnecté.');
     });
-    const wss = new WebSocketServer({ server, maxPayload: 16 * 1024 });
+    const wss = new WebSocketServer({
+        server, maxPayload: 16 * 1024,
+        verifyClient({ req }) {
+            if (!expected) return true;
+            const received = Buffer.from(req.headers.authorization || '');
+            return received.length === expected.length && timingSafeEqual(received, expected);
+        },
+    });
     server.on('error', error => logger.error('Erreur du serveur HTTP :', error.message));
     wss.on('error', error => logger.error('Erreur du serveur WebSocket :', error.message));
     wss.on('connection', ws => {
         ws.isAlive = true;
         ws.on('pong', () => { ws.isAlive = true; });
         ws.on('error', error => logger.error('Erreur du client WebSocket :', error.message));
+        broadcast(status(), [ws]);
     });
     const heartbeat = setInterval(() => {
         for (const ws of wss.clients) {
@@ -26,11 +40,19 @@ function createRelayServer({ isReady = () => true, logger = console, heartbeatMs
     heartbeat.unref();
     wss.on('close', () => clearInterval(heartbeat));
 
-    function broadcast(payload) {
+    function setOnline(value) {
+        if (online === value) return;
+        online = value;
+        broadcast(status());
+    }
+
+    function broadcast(payload, clients = wss.clients) {
         const data = JSON.stringify(payload);
-        for (const ws of wss.clients) {
+        const bytes = Buffer.byteLength(data);
+        let queued = 0;
+        for (const ws of clients) {
             if (ws.readyState !== WebSocket.OPEN) continue;
-            if (ws.bufferedAmount + Buffer.byteLength(data) > maxBufferedBytes) {
+            if (ws.bufferedAmount + bytes > maxBufferedBytes) {
                 ws.terminate();
                 continue;
             }
@@ -41,11 +63,13 @@ function createRelayServer({ isReady = () => true, logger = console, heartbeatMs
                         ws.terminate();
                     }
                 });
+                queued++;
             } catch (error) {
                 logger.error('Échec d’envoi WebSocket :', error.message);
                 ws.terminate();
             }
         }
+        return queued;
     }
 
     function listen(port, host) {
@@ -71,7 +95,7 @@ function createRelayServer({ isReady = () => true, logger = console, heartbeatMs
         })();
         return closePromise;
     }
-    return { listen, close, broadcast };
+    return { listen, close, broadcast, setOnline };
 }
 
 module.exports = { createRelayServer };
